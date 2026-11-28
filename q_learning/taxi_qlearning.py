@@ -1,13 +1,25 @@
 """Q-learning on Taxi-v4.
 
-Run:            python3 taxi_qlearning.py
-Watch agent:    python3 taxi_qlearning.py --watch
+Train a fresh agent (overwrites the Q-table):
+    python3 taxi_qlearning.py train
+    python3 taxi_qlearning.py train --episodes 50000 --output my_table.npy --watch
+
+Run an existing agent (read-only, never writes the Q-table):
+    python3 taxi_qlearning.py run
+    python3 taxi_qlearning.py run --episodes 5
+    python3 taxi_qlearning.py run --no-watch
+    python3 taxi_qlearning.py run --q-table my_table.npy
 """
+import argparse
 import sys
+from pathlib import Path
 
 import gymnasium as gym
 import numpy as np
 from tqdm import tqdm
+
+# Default Q-table location: next to this script, regardless of where it's run from
+DEFAULT_Q_TABLE_PATH = Path(__file__).resolve().parent / "taxi_q_table.npy"
 
 # ---------------- Hyperparameters ----------------
 # Training
@@ -101,19 +113,75 @@ def watch_agent(Q_table, n_episodes=3):
         env.close()  # closes the pygame window cleanly
 
 
-if __name__ == "__main__":
+# ---------------- Modes ----------------
+def train_fresh(args):
+    """Train a new Q-table from scratch, evaluate it, and save it to args.output."""
     env = gym.make(env_id)  # no render_mode -> fast training
     print("Observation space:", env.observation_space.n, "| Action space:", env.action_space.n)
 
     Q_table = create_Q_table(env.observation_space.n, env.action_space.n)
-    Q_table = train(n_training_episodes, min_epsilon, max_epsilon, decay_rate, env, max_steps, Q_table)
+    Q_table = train(args.episodes, min_epsilon, max_epsilon, decay_rate, env, max_steps, Q_table)
 
     mean_reward, std_reward = evaluate_agent(env, max_steps, n_eval_episodes, Q_table, eval_seed)
     print(f"Mean reward = {mean_reward:.2f} +/- {std_reward:.2f}")
-
-    np.save("taxi_q_table.npy", Q_table)
-    print("Saved Q-table to taxi_q_table.npy")
     env.close()
 
-    if "--watch" in sys.argv:
+    # np.save appends ".npy" when it's missing; mirror that so the message shows the real path
+    output = args.output if args.output.suffix == ".npy" else args.output.with_name(args.output.name + ".npy")
+    np.save(output, Q_table)
+    print(f"Saved Q-table to {output}")
+
+    if args.watch:
         watch_agent(Q_table)
+
+
+def run_existing(args):
+    """Load a saved Q-table, report its evaluation score, and optionally watch it play.
+
+    Read-only: this never writes to the Q-table file.
+    """
+    if not args.q_table.exists():
+        sys.exit(f"No Q-table found at {args.q_table}. Train one first: python3 {Path(__file__).name} train")
+
+    Q_table = np.load(args.q_table)
+    print(f"Loaded Q-table from {args.q_table}")
+
+    env = gym.make(env_id)
+    expected_shape = (env.observation_space.n, env.action_space.n)
+    if Q_table.shape != expected_shape:
+        env.close()
+        sys.exit(f"Q-table shape {Q_table.shape} does not match {env_id} {expected_shape}.")
+
+    mean_reward, std_reward = evaluate_agent(env, max_steps, n_eval_episodes, Q_table, eval_seed)
+    print(f"Mean reward = {mean_reward:.2f} +/- {std_reward:.2f}")
+    env.close()
+
+    if not args.no_watch:
+        watch_agent(Q_table, n_episodes=args.episodes)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=f"Q-learning on {env_id}.")
+    subparsers = parser.add_subparsers(dest="mode", required=True, metavar="{train,run}")
+
+    train_parser = subparsers.add_parser("train", help="train a fresh agent and save its Q-table (overwrites)")
+    train_parser.add_argument("--episodes", type=int, default=n_training_episodes,
+                              help=f"number of training episodes (default: {n_training_episodes})")
+    train_parser.add_argument("--output", type=Path, default=DEFAULT_Q_TABLE_PATH,
+                              help=f"where to save the Q-table (default: {DEFAULT_Q_TABLE_PATH.name} next to this script)")
+    train_parser.add_argument("--watch", action="store_true", help="watch the agent play after training")
+    train_parser.set_defaults(func=train_fresh)
+
+    run_parser = subparsers.add_parser("run", help="evaluate and watch a saved agent (read-only)")
+    run_parser.add_argument("--q-table", type=Path, default=DEFAULT_Q_TABLE_PATH,
+                            help=f"Q-table to load (default: {DEFAULT_Q_TABLE_PATH.name} next to this script)")
+    run_parser.add_argument("--episodes", type=int, default=3, help="number of episodes to watch (default: 3)")
+    run_parser.add_argument("--no-watch", action="store_true", help="only print the evaluation score, don't open a window")
+    run_parser.set_defaults(func=run_existing)
+
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    args.func(args)
